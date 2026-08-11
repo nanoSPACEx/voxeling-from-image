@@ -5,9 +5,9 @@
 
 
 import React, { useState, useRef, useEffect } from 'react';
-import { useGoogleLogin } from '@react-oauth/google';
 import { generateImage, generateVoxelScene, IMAGE_SYSTEM_PROMPT, VOXEL_PROMPT } from './services/gemini';
 import { extractHtmlFromText, hideBodyText, zoomCamera, inject3DExporter } from './utils/html';
+import { googleSignIn, initAuth } from './auth';
 
 import example1Raw from './public/examples/example1.html?raw';
 import example2Raw from './public/examples/example2.html?raw';
@@ -101,58 +101,54 @@ const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
-  const driveLogin = useGoogleLogin({
-    onSuccess: async (tokenResponse) => {
-      if (!exportedFile) return;
-      setIsUploadingToDrive(true);
-      setDriveUploadStatus('idle');
-      try {
-        const metadata = {
-          name: exportedFile.filename,
-          mimeType: exportedFile.mimeType,
-        };
-        
-        // 1. Create file metadata
-        const metadataRes = await fetch('https://www.googleapis.com/drive/v3/files', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(metadata),
-        });
+  const handleDriveLogin = async () => {
+    if (!exportedFile) return;
+    setIsUploadingToDrive(true);
+    setDriveUploadStatus('idle');
+    try {
+      const result = await googleSignIn();
+      if (!result) throw new Error('Failed to sign in');
 
-        if (!metadataRes.ok) throw new Error('Failed to create file metadata');
-        const fileMeta = await metadataRes.json();
+      const metadata = {
+        name: exportedFile.filename,
+        mimeType: exportedFile.mimeType,
+      };
+      
+      // 1. Create file metadata
+      const metadataRes = await fetch('https://www.googleapis.com/drive/v3/files', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${result.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(metadata),
+      });
 
-        // 2. Upload file content
-        const uploadRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileMeta.id}?uploadType=media`, {
-          method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${tokenResponse.access_token}`,
-            'Content-Type': exportedFile.mimeType,
-          },
-          body: exportedFile.blob,
-        });
+      if (!metadataRes.ok) throw new Error('Failed to create file metadata');
+      const fileMeta = await metadataRes.json();
 
-        if (uploadRes.ok) {
-          setDriveUploadStatus('success');
-        } else {
-          setDriveUploadStatus('error');
-        }
-      } catch (err) {
-        console.error('Error uploading to drive:', err);
+      // 2. Upload file content
+      const uploadRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileMeta.id}?uploadType=media`, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${result.accessToken}`,
+          'Content-Type': exportedFile.mimeType,
+        },
+        body: exportedFile.blob,
+      });
+
+      if (uploadRes.ok) {
+        setDriveUploadStatus('success');
+      } else {
         setDriveUploadStatus('error');
-      } finally {
-        setIsUploadingToDrive(false);
       }
-    },
-    scope: 'https://www.googleapis.com/auth/drive.file',
-    onError: () => {
-      console.error('Google Login Failed');
+    } catch (err) {
+      console.error('Error uploading to drive:', err);
       setDriveUploadStatus('error');
-    },
-  });
+    } finally {
+      setIsUploadingToDrive(false);
+    }
+  };
 
   // Helper to trigger clean client-side file downloads
   const triggerFileDownload = (blob: Blob, filename: string) => {
@@ -996,7 +992,7 @@ const App: React.FC = () => {
                     {/* Save to Google Drive Button */}
                     <button
                       type="button"
-                      onClick={() => driveLogin()}
+                      onClick={handleDriveLogin}
                       disabled={isUploadingToDrive}
                       className="w-full py-3.5 bg-blue-100 text-blue-900 border-2 border-black font-black uppercase text-xs sm:text-sm shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:bg-blue-200 active:translate-y-0.5 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
                     >

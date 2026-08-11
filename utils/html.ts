@@ -82,6 +82,9 @@ export const zoomCamera = (html: string, zoomFactor: number = 0.8): string => {
  * can be exported to standard 3D formats (GLB, OBJ, PLY, STL, GLTF).
  */
 export const inject3DExporter = (html: string): string => {
+  // Hack to ensure the scene is exposed on window for older generated code
+  html = html.replace(/new\s+(?:THREE\.)?Scene\s*\([^)]*\)/g, '(window.__VOXEL_SCENE__ = $&)');
+
   const exporterScript = `
     <script type="module">
       import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
@@ -125,23 +128,38 @@ export const inject3DExporter = (html: string): string => {
           if (scene) {
             lastActiveScene = scene;
             window.__VOXEL_SCENE__ = scene;
-
-            if (!countReportTimer) {
-              countReportTimer = setTimeout(() => {
-                countReportTimer = null;
-                reportVoxelCount(scene);
-              }, 400);
-            }
           }
           return originalRender.apply(this, arguments);
         };
       }
 
-      window.addEventListener('message', async (event) => {
-        if (!event.data || event.data.type !== 'EXPORT_3D_REQUEST') return;
-
-        const format = (event.data.format || 'glb').toLowerCase();
+      // Poll for the scene and report voxel count periodically
+      setInterval(() => {
         let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
+        if (!scene) {
+          for (const key of Object.getOwnPropertyNames(window)) {
+            try {
+              if (window[key] && (window[key].isScene || window[key].type === 'Scene')) {
+                scene = window[key];
+                break;
+              }
+            } catch(e) {}
+          }
+        }
+        if (scene) {
+          reportVoxelCount(scene);
+        }
+      }, 2000);
+
+      const processExport = async (format, retriesLeft = 10) => {
+        let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
+
+        console.log("EXPORTER DEBUG:", {
+          lastActiveScene: !!lastActiveScene,
+          __VOXEL_SCENE__: !!window.__VOXEL_SCENE__,
+          windowScene: !!window.scene,
+          retriesLeft
+        });
 
         if (!scene) {
           for (const key of Object.getOwnPropertyNames(window)) {
@@ -155,6 +173,11 @@ export const inject3DExporter = (html: string): string => {
         }
 
         if (!scene) {
+          if (retriesLeft > 0) {
+            console.log("Scene not found, retrying in 500ms...");
+            setTimeout(() => processExport(format, retriesLeft - 1), 500);
+            return;
+          }
           window.parent.postMessage({
             type: 'EXPORT_3D_RESPONSE',
             success: false,
@@ -193,6 +216,7 @@ export const inject3DExporter = (html: string): string => {
 
                 for (let i = 0; i < count; i++) {
                   child.getMatrixAt(i, matrix);
+                  matrix.premultiply(child.matrixWorld);
                   let mat = Array.isArray(material) ? material[0] : material;
                   if (hasInstanceColor) {
                     child.getColorAt(i, color);
@@ -215,6 +239,8 @@ export const inject3DExporter = (html: string): string => {
               exportGroup.add(mesh);
             }
           });
+
+          exportGroup.updateMatrixWorld(true);
 
           if (exportGroup.children.length === 0) {
             throw new Error('No visible 3D meshes found in the scene.');
@@ -323,6 +349,12 @@ export const inject3DExporter = (html: string): string => {
             error: err instanceof Error ? err.message : String(err)
           }, '*');
         }
+      };
+
+      window.addEventListener('message', async (event) => {
+        if (!event.data || event.data.type !== 'EXPORT_3D_REQUEST') return;
+        const format = (event.data.format || 'glb').toLowerCase();
+        processExport(format);
       });
     </script>
   `;
