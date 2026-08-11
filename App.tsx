@@ -225,7 +225,7 @@ const App: React.FC = () => {
           const { arrayBuffer, dataText, mimeType, filename, format } = event.data;
           let blob: Blob;
 
-          if (arrayBuffer && arrayBuffer instanceof ArrayBuffer) {
+          if (arrayBuffer && (arrayBuffer instanceof ArrayBuffer || arrayBuffer.byteLength !== undefined)) {
             blob = new Blob([arrayBuffer], { type: mimeType || 'application/octet-stream' });
           } else if (dataText) {
             blob = new Blob([dataText], { type: mimeType || 'text/plain' });
@@ -247,6 +247,37 @@ const App: React.FC = () => {
           triggerFileDownload(blob, finalFilename);
         } else {
           setErrorMsg(event.data.error || 'Failed to export 3D model format.');
+        }
+      } else if (event.data.type === 'CAPTURE_SCREENSHOT_RESPONSE') {
+        setIsExporting3D(false);
+        setExportingFormat(null);
+        if (event.data.success) {
+          const dataUrl = event.data.dataUrl;
+          // Convert dataURL to Blob
+          const arr = dataUrl.split(',');
+          const mime = arr[0].match(/:(.*?);/)[1];
+          const bstr = atob(arr[1]);
+          let n = bstr.length;
+          const u8arr = new Uint8Array(n);
+          while (n--) {
+            u8arr[n] = bstr.charCodeAt(n);
+          }
+          const blob = new Blob([u8arr], { type: mime });
+          
+          const filename = `voxel-screenshot-${Date.now()}.png`;
+          
+          const fileObj = {
+            filename,
+            mimeType: mime,
+            format: 'png',
+            blob,
+            blobUrl: URL.createObjectURL(blob)
+          };
+
+          setExportedFile(fileObj);
+          triggerFileDownload(blob, filename);
+        } else {
+          setErrorMsg(event.data.error || 'Failed to capture screenshot.');
         }
       }
     };
@@ -560,10 +591,16 @@ const App: React.FC = () => {
     setExportingFormat(format);
     setErrorMsg('');
 
-    iframeRef.current.contentWindow.postMessage({
-      type: 'EXPORT_3D_REQUEST',
-      format: format
-    }, '*');
+    if (format === 'png') {
+      iframeRef.current.contentWindow.postMessage({
+        type: 'CAPTURE_SCREENSHOT_REQUEST'
+      }, '*');
+    } else {
+      iframeRef.current.contentWindow.postMessage({
+        type: 'EXPORT_3D_REQUEST',
+        format: format
+      }, '*');
+    }
   };
 
   const isLoading = status !== 'idle' && status !== 'error';
@@ -1077,6 +1114,12 @@ const App: React.FC = () => {
                         name: 'glTF JSON (.gltf)',
                         tag: 'JSON Scene',
                         desc: 'Text-based glTF scene description file with embedded materials and buffers.'
+                      },
+                      {
+                        ext: 'png',
+                        name: 'Screenshot (.png)',
+                        tag: 'Image',
+                        desc: 'Capture a high-quality 2D image of the current 3D viewport.'
                       }
                     ].map((item) => (
                       <div

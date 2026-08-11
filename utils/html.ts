@@ -82,8 +82,32 @@ export const zoomCamera = (html: string, zoomFactor: number = 0.8): string => {
  * can be exported to standard 3D formats (GLB, OBJ, PLY, STL, GLTF).
  */
 export const inject3DExporter = (html: string): string => {
+  // Ensure preserveDrawingBuffer is true so screenshots work
+  html = html.replace(/new\s+(?:THREE\.)?WebGLRenderer\s*\(\s*\{/g, '$& preserveDrawingBuffer: true, ');
+  // Handle case where WebGLRenderer has no config object
+  html = html.replace(/new\s+(?:THREE\.)?WebGLRenderer\s*\(\s*\)/g, 'new THREE.WebGLRenderer({ preserveDrawingBuffer: true })');
+
   // Hack to ensure the scene is exposed on window for older generated code
   html = html.replace(/new\s+(?:THREE\.)?Scene\s*\([^)]*\)/g, '(window.__VOXEL_SCENE__ = $&)');
+
+
+  const importMap = `
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+          "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+        }
+      }
+    </script>
+  `;
+  if (!html.includes('type="importmap"')) {
+    if (html.toLowerCase().includes('</head>')) {
+      html = html.replace(/<\/head>/i, `${importMap}</head>`);
+    } else {
+      html = importMap + html;
+    }
+  }
 
   const exporterScript = `
     <script type="module">
@@ -352,9 +376,78 @@ export const inject3DExporter = (html: string): string => {
       };
 
       window.addEventListener('message', async (event) => {
-        if (!event.data || event.data.type !== 'EXPORT_3D_REQUEST') return;
-        const format = (event.data.format || 'glb').toLowerCase();
-        processExport(format);
+        if (!event.data) return;
+        if (event.data.type === 'EXPORT_3D_REQUEST') {
+          const format = (event.data.format || 'glb').toLowerCase();
+          processExport(format);
+        } else if (event.data.type === 'CAPTURE_SCREENSHOT_REQUEST') {
+          try {
+            // Find renderer
+            let renderer = null;
+            let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
+            let camera = null;
+            
+            for (const key of Object.getOwnPropertyNames(window)) {
+              try {
+                if (window[key]) {
+                  if (window[key].isWebGLRenderer || (window[key].domElement && window[key].domElement.tagName === 'CANVAS')) {
+                    renderer = window[key];
+                  }
+                  if (window[key].isScene || window[key].type === 'Scene') {
+                    scene = window[key];
+                  }
+                  if (window[key].isCamera || window[key].type === 'PerspectiveCamera' || window[key].type === 'OrthographicCamera') {
+                    camera = window[key];
+                  }
+                }
+              } catch(e) {}
+            }
+
+            if (!renderer && document.querySelector('canvas')) {
+               // We might not have the renderer variable exposed, we can try to grab the canvas directly if preserveDrawingBuffer is true.
+               const canvas = document.querySelector('canvas');
+               if (canvas) {
+                 const dataUrl = canvas.toDataURL('image/png');
+                 window.parent.postMessage({
+                   type: 'CAPTURE_SCREENSHOT_RESPONSE',
+                   success: true,
+                   dataUrl: dataUrl
+                 }, '*');
+                 return;
+               }
+            }
+
+            if (!renderer || !scene || !camera) {
+               const canvas = document.querySelector('canvas');
+               if (canvas) {
+                 const dataUrl = canvas.toDataURL('image/png');
+                 window.parent.postMessage({
+                   type: 'CAPTURE_SCREENSHOT_RESPONSE',
+                   success: true,
+                   dataUrl: dataUrl
+                 }, '*');
+                 return;
+               }
+               throw new Error("Could not find renderer, scene, or camera for screenshot.");
+            }
+            
+            renderer.render(scene, camera);
+            const dataUrl = renderer.domElement.toDataURL('image/png');
+            
+            window.parent.postMessage({
+              type: 'CAPTURE_SCREENSHOT_RESPONSE',
+              success: true,
+              dataUrl: dataUrl
+            }, '*');
+          } catch (err) {
+            console.error('Screenshot failed:', err);
+            window.parent.postMessage({
+              type: 'CAPTURE_SCREENSHOT_RESPONSE',
+              success: false,
+              error: err instanceof Error ? err.message : String(err)
+            }, '*');
+          }
+        }
       });
     </script>
   `;
