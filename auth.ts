@@ -1,36 +1,55 @@
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, User } from 'firebase/auth';
 import firebaseConfig from './firebase-applet-config.json';
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/drive.file'); 
+provider.addScope('https://www.googleapis.com/auth/drive.file');
+
+// Google OAuth access tokens typically expire in 60 minutes; reuse for up to 50 minutes
+const TOKEN_TTL_MS = 50 * 60 * 1000;
 
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+let cachedTokenExpiresAt = 0;
+
+function hasValidCachedToken(): boolean {
+  return Boolean(cachedAccessToken && Date.now() < cachedTokenExpiresAt);
+}
+
+export const clearCachedAccessToken = (): void => {
+  cachedAccessToken = null;
+  cachedTokenExpiresAt = 0;
+};
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: () => void
 ) => {
-  return onAuthStateChanged(auth, async (user: User | null) => {
+  return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      if (cachedAccessToken) {
-        if (onAuthSuccess) onAuthSuccess(user, cachedAccessToken);
+      if (hasValidCachedToken() && cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
       } else if (!isSigningIn) {
-        cachedAccessToken = null;
-        if (onAuthFailure) onAuthFailure();
+        clearCachedAccessToken();
+        onAuthFailure?.();
       }
     } else {
-      cachedAccessToken = null;
-      if (onAuthFailure) onAuthFailure();
+      clearCachedAccessToken();
+      onAuthFailure?.();
     }
   });
 };
 
-export const googleSignIn = async (): Promise<{ user: User; accessToken: string } | null> => {
+export const googleSignIn = async (
+  forceRefresh = false
+): Promise<{ user: User; accessToken: string } | null> => {
+  if (!forceRefresh && auth.currentUser && hasValidCachedToken() && cachedAccessToken) {
+    return { user: auth.currentUser, accessToken: cachedAccessToken };
+  }
+
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, provider);
@@ -40,9 +59,10 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
     }
 
     cachedAccessToken = credential.accessToken;
+    cachedTokenExpiresAt = Date.now() + TOKEN_TTL_MS;
     return { user: result.user, accessToken: cachedAccessToken };
-  } catch (error: any) {
-    console.error('Sign in error:', error);
+  } catch (error) {
+    clearCachedAccessToken();
     throw error;
   } finally {
     isSigningIn = false;
@@ -50,10 +70,10 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 };
 
 export const getAccessToken = async (): Promise<string | null> => {
-  return cachedAccessToken;
+  return hasValidCachedToken() ? cachedAccessToken : null;
 };
 
-export const logout = async () => {
+export const logout = async (): Promise<void> => {
   await auth.signOut();
-  cachedAccessToken = null;
+  clearCachedAccessToken();
 };

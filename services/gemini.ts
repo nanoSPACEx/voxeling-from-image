@@ -1,114 +1,168 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
-*/
+ */
 
-
-import { GoogleGenAI, Modality } from "@google/genai";
 import { extractHtmlFromText } from "../utils/html";
 
-// Initialize Gemini Client
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-
 export const IMAGE_SYSTEM_PROMPT = "Generate an isolated object/scene on a simple background.";
-export const VOXEL_PROMPT = "I have provided an image. Code a beautiful voxel art scene inspired by this image. Write threejs code as a single-page. MUST expose the scene as `window.__VOXEL_SCENE__ = scene;` and the THREE object as `window.__THREE__ = THREE;`.";
+export const VOXEL_PROMPT =
+  "I have provided an image. Code a beautiful voxel art scene inspired by this image. Write threejs code as a single-page. MUST expose the scene as `window.__VOXEL_SCENE__ = scene;` and the THREE object as `window.__THREE__ = THREE;`.";
 
-export const generateImage = async (prompt: string, aspectRatio: string = '1:1', optimize: boolean = true): Promise<string> => {
+async function extractErrorMessage(response: Response, fallback: string): Promise<string> {
   try {
-    let finalPrompt = prompt;
-
-    // Apply the shortened optimization prompt if enabled
-    if (optimize) {
-      finalPrompt = `${IMAGE_SYSTEM_PROMPT}\n\nSubject: ${prompt}`;
+    const errorJson = await response.json();
+    if (errorJson?.error && typeof errorJson.error === "string") {
+      return errorJson.error;
     }
-
-    // Note: gemini-3.1-flash-lite-image supports image generation
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: {
-        parts: [
-          {
-            text: finalPrompt,
-          },
-        ],
-      },
-      config: {
-        imageConfig: {
-          aspectRatio: aspectRatio,
-        },
-      },
-    });
-
-    const part = response.candidates?.[0]?.content?.parts?.[0];
-    if (part && part.inlineData) {
-        const base64ImageBytes = part.inlineData.data;
-        const mimeType = part.inlineData.mimeType || 'image/png';
-        return `data:${mimeType};base64,${base64ImageBytes}`;
-    } else {
-      throw new Error("No image generated.");
-    }
-  } catch (error) {
-    console.error("Image generation failed:", error);
-    throw error;
+  } catch {
+    // Response body was not JSON
   }
+  return `${fallback} (HTTP ${response.status})`;
+}
+
+export const generateImage = async (
+  prompt: string,
+  aspectRatio: string = "1:1",
+  optimize: boolean = true,
+  signal?: AbortSignal
+): Promise<string> => {
+  const response = await fetch("/api/generate-image", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      prompt,
+      aspectRatio,
+      optimize,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorMessage(response, "Failed to generate image"));
+  }
+
+  const data = await response.json();
+  if (!data?.imageUrl || typeof data.imageUrl !== "string") {
+    throw new Error("No image returned from generation service.");
+  }
+
+  return data.imageUrl;
 };
 
-export const generateVoxelScene = async (
-  imageBase64: string, 
-  onThoughtUpdate?: (thought: string) => void
-): Promise<string> => {
-  // Extract the base64 data part if it includes the prefix
-  const base64Data = imageBase64.split(',')[1] || imageBase64;
-  
-  // Extract MIME type from the data URL if present, otherwise default to jpeg
-  const mimeMatch = imageBase64.match(/^data:(.*?);base64,/);
-  const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+function processSseBlock(
+  block: string,
+  state: { fullHtml: string },
+  onThoughtUpdate?: (thought: string) => void,
+  onProgress?: (charCount: number) => void
+): void {
+  const trimmed = block.trim();
+  if (!trimmed) return;
 
-  let fullHtml = "";
+  let eventName = "message";
+  const dataLines: string[] = [];
 
+  for (const line of trimmed.split("\n")) {
+    if (line.startsWith("event:")) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+
+  if (dataLines.length === 0) return;
+
+  const rawData = dataLines.join("\n");
+  let parsed: { thought?: string; chunk?: string; fullHtml?: string; error?: string };
   try {
-    // Using gemini-3.6-flash for complex code generation
-    const response = await ai.models.generateContentStream({
-      model: 'gemini-3.6-flash',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: mimeType,
-              data: base64Data
-            }
-          },
-          {
-            text: VOXEL_PROMPT
-          }
-        ]
-      },
-    });
+    parsed = JSON.parse(rawData);
+  } catch {
+    return;
+  }
 
-    for await (const chunk of response) {
-      const candidates = chunk.candidates;
-      if (candidates && candidates[0] && candidates[0].content && candidates[0].content.parts) {
-        for (const part of candidates[0].content.parts) {
-          // Cast to any to access 'thought' property if not in current type definition
-          const p = part as any;
-          
-          if (p.thought) {
-            if (onThoughtUpdate && p.text) {
-              onThoughtUpdate(p.text);
-            }
-          } else {
-            if (p.text) {
-              fullHtml += p.text;
-            }
-          }
+  if (eventName === "error") {
+    throw new Error(parsed.error || "Generation streaming error.");
+  }
+  if (eventName === "thought" && parsed.thought && onThoughtUpdate) {
+    onThoughtUpdate(parsed.thought);
+  } else if (eventName === "chunk" && parsed.chunk) {
+    state.fullHtml += parsed.chunk;
+    onProgress?.(state.fullHtml.length);
+  } else if (eventName === "done" && typeof parsed.fullHtml === "string") {
+    state.fullHtml = parsed.fullHtml;
+    onProgress?.(state.fullHtml.length);
+  }
+}
+
+export const generateVoxelScene = async (
+  imageBase64: string,
+  onThoughtUpdate?: (thought: string) => void,
+  signal?: AbortSignal,
+  onProgress?: (charCount: number) => void
+): Promise<string> => {
+  const response = await fetch("/api/generate-voxel", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream, application/json",
+    },
+    body: JSON.stringify({
+      imageBase64,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw new Error(await extractErrorMessage(response, "Failed to generate voxel scene"));
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+
+  if (contentType.includes("text/event-stream") && response.body) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const state = { fullHtml: "" };
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        const blocks = buffer.split("\n\n");
+        buffer = blocks.pop() || "";
+
+        for (const block of blocks) {
+          processSseBlock(block, state, onThoughtUpdate, onProgress);
         }
       }
+
+      // Flush remaining buffered bytes / trailing SSE frame
+      buffer += decoder.decode().replace(/\r\n/g, "\n");
+      if (buffer.trim()) {
+        processSseBlock(buffer, state, onThoughtUpdate, onProgress);
+      }
+    } finally {
+      reader.releaseLock();
     }
 
-    return extractHtmlFromText(fullHtml);
-
-  } catch (error) {
-    console.error("Voxel scene generation failed:", error);
-    throw error;
+    const extracted = extractHtmlFromText(state.fullHtml);
+    if (!extracted) {
+      throw new Error("Generated scene was incomplete. Please try again.");
+    }
+    return extracted;
   }
+
+  const data = await response.json();
+  if (!data?.fullHtml || typeof data.fullHtml !== "string") {
+    throw new Error("No voxel scene returned.");
+  }
+  const extracted = extractHtmlFromText(data.fullHtml);
+  if (!extracted) {
+    throw new Error("Generated scene was incomplete. Please try again.");
+  }
+  return extracted;
 };

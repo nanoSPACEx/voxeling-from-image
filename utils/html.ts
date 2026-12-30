@@ -1,8 +1,7 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
-*/
-
+ */
 
 /**
  * Extracts a complete HTML document from a string that might contain
@@ -12,84 +11,89 @@ export const extractHtmlFromText = (text: string): string => {
   if (!text) return "";
 
   // 1. Try to find a complete HTML document structure (most reliable)
-  // Matches <!DOCTYPE html>...</html> or <html>...</html>, case insensitive, spanning multiple lines
   const htmlMatch = text.match(/(<!DOCTYPE html>|<html)[\s\S]*?<\/html>/i);
   if (htmlMatch) {
     return htmlMatch[0];
   }
 
-  // 2. Fallback: Try to extract content from markdown code blocks if specific HTML tags weren't found
-  const codeBlockMatch = text.match(/```(?:html)?\s*([\s\S]*?)```/);
+  // 2. Fallback: Try to extract content from markdown code blocks
+  const codeBlockMatch = text.match(/```(?:html)?\s*([\s\S]*?)```/i);
   if (codeBlockMatch) {
     return codeBlockMatch[1].trim();
   }
 
-  // 3. Return raw text if no structure is found (trim whitespace)
+  // 3. Return raw text if no structure is found
   return text.trim();
 };
 
 /**
  * Injects CSS into the HTML to hide common text elements (like loading screens,
- * info overlays, instructions)
+ * info overlays, instructions) and fit the canvas cleanly inside the viewport.
  */
 export const hideBodyText = (html: string): string => {
   const cssToInject = `
     <style>
-      /* Hides common overlay IDs and classes used in Three.js examples and generated code */
       #info, #loading, #ui, #instructions, .label, .overlay, #description {
         display: none !important;
         opacity: 0 !important;
         pointer-events: none !important;
         visibility: hidden !important;
       }
-      /* Ensure the body doesn't show selected text cursor interaction outside canvas */
       body {
         user-select: none !important;
+        overflow: hidden !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      canvas {
+        display: block !important;
+        width: 100vw !important;
+        height: 100vh !important;
       }
     </style>
   `;
 
-  // Inject before closing head if possible, otherwise before closing body, or append
-  if (html.toLowerCase().includes('</head>')) {
+  if (/<\/head>/i.test(html)) {
     return html.replace(/<\/head>/i, `${cssToInject}</head>`);
   }
-  if (html.toLowerCase().includes('</body>')) {
+  if (/<\/body>/i.test(html)) {
     return html.replace(/<\/body>/i, `${cssToInject}</body>`);
   }
   return html + cssToInject;
 };
 
 /**
- * Three.js scenes are often too zoomed out
- * Zooms the camera in by modifying the camera.position.set() call in the Three.js code.
- * This brings the camera closer to the center (0,0,0) by the specified factor.
+ * Three.js scenes are often slightly zoomed out.
+ * Brings camera.position.set(x, y, z) closer to the origin by the given factor.
  */
 export const zoomCamera = (html: string, zoomFactor: number = 0.8): string => {
-  // Regex to find camera.position.set(x, y, z)
-  // It handles integer, float, and whitespace
   const regex = /camera\.position\.set\(\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*,\s*(-?\d*\.?\d+)\s*\)/g;
 
-  return html.replace(regex, (match, x, y, z) => {
-    const newX = parseFloat(x) * zoomFactor;
-    const newY = parseFloat(y) * zoomFactor;
-    const newZ = parseFloat(z) * zoomFactor;
+  return html.replace(regex, (_match, x, y, z) => {
+    const newX = Number((parseFloat(x) * zoomFactor).toFixed(3));
+    const newY = Number((parseFloat(y) * zoomFactor).toFixed(3));
+    const newZ = Number((parseFloat(z) * zoomFactor).toFixed(3));
     return `camera.position.set(${newX}, ${newY}, ${newZ})`;
   });
 };
 
 /**
- * Injects a 3D exporter script into the HTML page so that Three.js scenes
- * can be exported to standard 3D formats (GLB, OBJ, PLY, STL, GLTF).
+ * Injects a 3D exporter and screenshot script into a Three.js HTML page.
+ * Supports GLB, GLTF, JSON, OBJ, PLY (with baked vertex RGB colors), STL, and PNG capture.
  */
 export const inject3DExporter = (html: string): string => {
-  // Ensure preserveDrawingBuffer is true so screenshots work
-  html = html.replace(/new\s+(?:THREE\.)?WebGLRenderer\s*\(\s*\{/g, '$& preserveDrawingBuffer: true, ');
-  // Handle case where WebGLRenderer has no config object
-  html = html.replace(/new\s+(?:THREE\.)?WebGLRenderer\s*\(\s*\)/g, 'new THREE.WebGLRenderer({ preserveDrawingBuffer: true })');
+  // Preserve original constructor style (supports both `new THREE.WebGLRenderer` and named `new WebGLRenderer`)
+  html = html.replace(
+    /new\s+(?:THREE\.)?WebGLRenderer\s*\(\s*\{/g,
+    "$& preserveDrawingBuffer: true, "
+  );
+  html = html.replace(
+    /(new\s+(?:THREE\.)?WebGLRenderer\s*\()\s*\)/g,
+    "$1{ preserveDrawingBuffer: true })"
+  );
 
-  // Hack to ensure the scene is exposed on window for older generated code
-  html = html.replace(/new\s+(?:THREE\.)?Scene\s*\([^)]*\)/g, '(window.__VOXEL_SCENE__ = $&)');
-
+  // Expose scene on window regardless of namespace style
+  html = html.replace(/new\s+(?:THREE\.)?Scene\s*\([^)]*\)/g, "(window.__VOXEL_SCENE__ = $&)");
 
   const importMap = `
     <script type="importmap">
@@ -101,9 +105,12 @@ export const inject3DExporter = (html: string): string => {
       }
     </script>
   `;
-  if (!html.includes('type="importmap"')) {
-    if (html.toLowerCase().includes('</head>')) {
+
+  if (!/type\s*=\s*["']importmap["']/i.test(html)) {
+    if (/<\/head>/i.test(html)) {
       html = html.replace(/<\/head>/i, `${importMap}</head>`);
+    } else if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, `$&${importMap}`);
     } else {
       html = importMap + html;
     }
@@ -111,20 +118,98 @@ export const inject3DExporter = (html: string): string => {
 
   const exporterScript = `
     <script type="module">
-      import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
+      import * as THREE from 'three';
+
+      const FALLBACK_EXPORTERS_BASE = 'https://unpkg.com/three@0.160.0/examples/jsm/exporters/';
 
       let lastActiveScene = window.__VOXEL_SCENE__ || window.scene || null;
-      let countReportTimer = null;
+      let lastActiveCamera = window.__VOXEL_CAMERA__ || window.camera || null;
+      let lastActiveRenderer = window.__VOXEL_RENDERER__ || window.renderer || null;
+      let lastReportedVoxelCount = -1;
+      let stableChecks = 0;
 
-      function reportVoxelCount(scene) {
-        if (!scene) return;
+      // Forward uncaught scene runtime errors to parent
+      window.addEventListener('error', (event) => {
+        try {
+          window.parent.postMessage({
+            type: 'VOXEL_RENDER_ERROR',
+            error: event.message || 'Scene rendering error'
+          }, '*');
+        } catch (_e) {}
+      });
+
+      function patchRendererPrototype(threeNamespace) {
+        if (!threeNamespace || !threeNamespace.WebGLRenderer || threeNamespace.WebGLRenderer.__VOXEL_PATCHED__) {
+          return;
+        }
+        const originalRender = threeNamespace.WebGLRenderer.prototype.render;
+        threeNamespace.WebGLRenderer.prototype.render = function(scene, camera) {
+          if (scene) {
+            lastActiveScene = scene;
+            window.__VOXEL_SCENE__ = scene;
+          }
+          if (camera) {
+            lastActiveCamera = camera;
+            window.__VOXEL_CAMERA__ = camera;
+          }
+          lastActiveRenderer = this;
+          window.__VOXEL_RENDERER__ = this;
+          return originalRender.apply(this, arguments);
+        };
+        threeNamespace.WebGLRenderer.__VOXEL_PATCHED__ = true;
+      }
+
+      // Patch both module THREE and any global THREE / __THREE__ instance
+      patchRendererPrototype(THREE);
+      if (window.THREE) patchRendererPrototype(window.THREE);
+      if (window.__THREE__) patchRendererPrototype(window.__THREE__);
+
+      function findOnWindow(predicate) {
+        for (const key of Object.getOwnPropertyNames(window)) {
+          try {
+            const val = window[key];
+            if (val && typeof val === 'object' && predicate(val)) {
+              return val;
+            }
+          } catch (_e) {}
+        }
+        return null;
+      }
+
+      const getActiveScene = () => {
+        if (lastActiveScene) return lastActiveScene;
+        if (window.__VOXEL_SCENE__) return window.__VOXEL_SCENE__;
+        if (window.scene && (window.scene.isScene || window.scene.type === 'Scene')) return window.scene;
+        return findOnWindow((v) => v.isScene || v.type === 'Scene');
+      };
+
+      const getActiveCamera = () => {
+        if (lastActiveCamera) return lastActiveCamera;
+        if (window.__VOXEL_CAMERA__) return window.__VOXEL_CAMERA__;
+        if (window.camera && window.camera.isCamera) return window.camera;
+        return findOnWindow((v) => v.isCamera || v.type === 'PerspectiveCamera' || v.type === 'OrthographicCamera');
+      };
+
+      const getActiveRenderer = () => {
+        if (lastActiveRenderer) return lastActiveRenderer;
+        if (window.__VOXEL_RENDERER__) return window.__VOXEL_RENDERER__;
+        if (window.renderer && window.renderer.domElement) return window.renderer;
+        return findOnWindow((v) => v.isWebGLRenderer || (v.domElement && v.domElement.tagName === 'CANVAS'));
+      };
+
+      function isSkippedHelperOrSkybox(child) {
+        if (child.isMesh && child.geometry && child.geometry.type === 'SphereGeometry') {
+          if (child.geometry.parameters && child.geometry.parameters.radius > 150) return true;
+        }
+        return false;
+      }
+
+      function calculateVoxelCount(scene) {
+        if (!scene) return 0;
         let count = 0;
         try {
           scene.traverse((child) => {
-            if (!child.visible) return;
-            if (child.isMesh && child.geometry && child.geometry.type === 'SphereGeometry') {
-              if (child.geometry.parameters && child.geometry.parameters.radius > 150) return;
-            }
+            if (!child.visible || isSkippedHelperOrSkybox(child)) return;
             if (child.isInstancedMesh) {
               count += (child.count || 0);
             } else if (child.isMesh) {
@@ -136,70 +221,75 @@ export const inject3DExporter = (html: string): string => {
               }
             }
           });
+        } catch (e) {
+          console.warn('Voxel count calculation error:', e);
+        }
+        return count;
+      }
+
+      function reportVoxelCount(scene) {
+        if (!scene) return;
+        const count = calculateVoxelCount(scene);
+        if (count !== lastReportedVoxelCount) {
+          lastReportedVoxelCount = count;
+          stableChecks = 0;
           window.parent.postMessage({
             type: 'VOXEL_COUNT_UPDATE',
             voxelCount: count
           }, '*');
-        } catch (e) {
-          console.warn('Voxel count calculation error:', e);
+        } else if (count > 0) {
+          stableChecks += 1;
         }
       }
 
-      // Intercept WebGLRenderer.prototype.render to capture the active scene automatically
-      if (THREE && THREE.WebGLRenderer) {
-        const originalRender = THREE.WebGLRenderer.prototype.render;
-        THREE.WebGLRenderer.prototype.render = function(scene, camera) {
-          if (scene) {
-            lastActiveScene = scene;
-            window.__VOXEL_SCENE__ = scene;
-          }
-          return originalRender.apply(this, arguments);
-        };
-      }
-
-      // Poll for the scene and report voxel count periodically
-      setInterval(() => {
-        let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
-        if (!scene) {
-          for (const key of Object.getOwnPropertyNames(window)) {
-            try {
-              if (window[key] && (window[key].isScene || window[key].type === 'Scene')) {
-                scene = window[key];
-                break;
-              }
-            } catch(e) {}
-          }
-        }
+      // Poll briefly until voxel count stabilizes, then stop to avoid unnecessary traversal overhead
+      let pollAttempts = 0;
+      const voxelCountInterval = setInterval(() => {
+        pollAttempts += 1;
+        if (window.__THREE__) patchRendererPrototype(window.__THREE__);
+        const scene = getActiveScene();
         if (scene) {
           reportVoxelCount(scene);
-        }
-      }, 2000);
-
-      const processExport = async (format, retriesLeft = 10) => {
-        let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
-
-        console.log("EXPORTER DEBUG:", {
-          lastActiveScene: !!lastActiveScene,
-          __VOXEL_SCENE__: !!window.__VOXEL_SCENE__,
-          windowScene: !!window.scene,
-          retriesLeft
-        });
-
-        if (!scene) {
-          for (const key of Object.getOwnPropertyNames(window)) {
-            try {
-              if (window[key] && (window[key].isScene || window[key].type === 'Scene')) {
-                scene = window[key];
-                break;
-              }
-            } catch(e) {}
+          if (stableChecks >= 3) {
+            clearInterval(voxelCountInterval);
           }
         }
+        if (pollAttempts >= 25) {
+          clearInterval(voxelCountInterval);
+        }
+      }, 800);
+
+      async function loadExporter(fileName) {
+        try {
+          return await import('three/addons/exporters/' + fileName);
+        } catch (_err) {
+          return await import(FALLBACK_EXPORTERS_BASE + fileName);
+        }
+      }
+
+      function createColoredGeometry(baseGeo, color, disposableGeometries) {
+        const cloned = baseGeo.clone();
+        const posAttr = cloned.getAttribute('position');
+        if (posAttr && color) {
+          const colors = new Float32Array(posAttr.count * 3);
+          for (let i = 0; i < posAttr.count; i++) {
+            const idx = i * 3;
+            colors[idx] = color.r;
+            colors[idx + 1] = color.g;
+            colors[idx + 2] = color.b;
+          }
+          cloned.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        }
+        disposableGeometries.push(cloned);
+        return cloned;
+      }
+
+      const processExport = async (format, retriesLeft = 10) => {
+        const scene = getActiveScene();
 
         if (!scene) {
           if (retriesLeft > 0) {
-            console.log("Scene not found, retrying in 500ms...");
-            setTimeout(() => processExport(format, retriesLeft - 1), 500);
+            setTimeout(() => processExport(format, retriesLeft - 1), 400);
             return;
           }
           window.parent.postMessage({
@@ -210,55 +300,85 @@ export const inject3DExporter = (html: string): string => {
           return;
         }
 
+        const disposableGeometries = [];
+        const disposableMaterials = [];
+
         try {
-          // Construct an export group containing all visible meshes with resolved instancing and colors
+          scene.updateMatrixWorld(true);
+
           const exportGroup = new THREE.Group();
           exportGroup.name = 'Voxel_Model';
 
-          scene.traverse((child) => {
-            if (!child.visible) return;
+          // Caches avoid cloning thousands of duplicate geometries and materials for InstancedMesh
+          const materialCache = new Map();
+          const plyGeometryCache = new Map();
+          const needsVertexColors = (format === 'ply');
 
-            // Skip giant skyboxes, sky spheres or light helpers
-            if (child.isMesh && child.geometry && child.geometry.type === 'SphereGeometry') {
-              if (child.geometry.parameters && child.geometry.parameters.radius > 150) return;
+          const getCachedMaterial = (baseMat, color) => {
+            if (!color || !baseMat || !baseMat.color) return baseMat;
+            const key = (baseMat.uuid || 'm') + '_' + color.getHexString();
+            let cached = materialCache.get(key);
+            if (!cached) {
+              cached = baseMat.clone();
+              cached.color.copy(color);
+              materialCache.set(key, cached);
+              disposableMaterials.push(cached);
             }
+            return cached;
+          };
+
+          const getCachedPlyGeo = (baseGeo, color) => {
+            const key = (baseGeo.uuid || 'g') + '_' + (color ? color.getHexString() : 'base');
+            let cached = plyGeometryCache.get(key);
+            if (!cached) {
+              cached = createColoredGeometry(baseGeo, color, disposableGeometries);
+              plyGeometryCache.set(key, cached);
+            }
+            return cached;
+          };
+
+          const instanceMatrix = new THREE.Matrix4();
+          const instanceColor = new THREE.Color();
+
+          scene.traverse((child) => {
+            if (!child.visible || isSkippedHelperOrSkybox(child)) return;
 
             if (child.isInstancedMesh) {
-              if (format === 'glb' || format === 'gltf') {
-                const instMesh = new THREE.InstancedMesh(child.geometry, child.material, child.count);
-                instMesh.instanceMatrix = child.instanceMatrix.clone();
-                if (child.instanceColor) instMesh.instanceColor = child.instanceColor.clone();
-                child.matrixWorld.decompose(instMesh.position, instMesh.quaternion, instMesh.scale);
-                exportGroup.add(instMesh);
-              } else {
-                const count = child.count;
-                const baseGeo = child.geometry;
-                const material = child.material;
-                const matrix = new THREE.Matrix4();
-                const color = new THREE.Color();
-                const hasInstanceColor = !!child.instanceColor;
+              const count = child.count || 0;
+              const baseGeo = child.geometry;
+              const baseMat = Array.isArray(child.material) ? child.material[0] : child.material;
+              const hasInstanceColor = !!child.instanceColor;
 
-                for (let i = 0; i < count; i++) {
-                  child.getMatrixAt(i, matrix);
-                  matrix.premultiply(child.matrixWorld);
-                  let mat = Array.isArray(material) ? material[0] : material;
-                  if (hasInstanceColor) {
-                    child.getColorAt(i, color);
-                    mat = mat.clone();
-                    mat.color.copy(color);
-                  }
-                  const mesh = new THREE.Mesh(baseGeo, mat);
-                  mesh.applyMatrix4(matrix);
-                  exportGroup.add(mesh);
+              for (let i = 0; i < count; i++) {
+                child.getMatrixAt(i, instanceMatrix);
+                instanceMatrix.premultiply(child.matrixWorld);
+
+                let meshMat = baseMat;
+                let resolvedColor = baseMat && baseMat.color ? baseMat.color : null;
+
+                if (hasInstanceColor) {
+                  child.getColorAt(i, instanceColor);
+                  resolvedColor = instanceColor;
+                  meshMat = getCachedMaterial(baseMat, instanceColor);
                 }
+
+                const meshGeo = needsVertexColors && resolvedColor && !baseGeo.getAttribute('color')
+                  ? getCachedPlyGeo(baseGeo, resolvedColor)
+                  : baseGeo;
+
+                const mesh = new THREE.Mesh(meshGeo, meshMat);
+                mesh.applyMatrix4(instanceMatrix);
+                exportGroup.add(mesh);
               }
             } else if (child.isMesh && !child.isInstancedMesh) {
-              const meshGeo = child.geometry.clone();
-              const meshMat = Array.isArray(child.material) 
-                ? child.material.map(m => m.clone()) 
-                : child.material.clone();
+              const baseMat = Array.isArray(child.material) ? child.material[0] : child.material;
+              const resolvedColor = baseMat && baseMat.color ? baseMat.color : null;
 
-              const mesh = new THREE.Mesh(meshGeo, meshMat);
+              const meshGeo = needsVertexColors && resolvedColor && !child.geometry.getAttribute('color')
+                ? getCachedPlyGeo(child.geometry, resolvedColor)
+                : child.geometry;
+
+              const mesh = new THREE.Mesh(meshGeo, child.material);
               mesh.applyMatrix4(child.matrixWorld);
               exportGroup.add(mesh);
             }
@@ -276,18 +396,16 @@ export const inject3DExporter = (html: string): string => {
           let isBinary = false;
 
           if (format === 'glb' || format === 'gltf') {
-            const { GLTFExporter } = await import('https://unpkg.com/three@0.160.0/examples/jsm/exporters/GLTFExporter.js');
+            const { GLTFExporter } = await loadExporter('GLTFExporter.js');
             const exporter = new GLTFExporter();
-            
             const isGlb = (format === 'glb');
-            const options = { binary: isGlb };
 
             fileData = await new Promise((resolve, reject) => {
               exporter.parse(
                 exportGroup,
                 (result) => resolve(result),
                 (error) => reject(error),
-                options
+                { binary: isGlb }
               );
             });
 
@@ -301,15 +419,15 @@ export const inject3DExporter = (html: string): string => {
               ext = 'gltf';
             }
           } else if (format === 'obj') {
-            const { OBJExporter } = await import('https://unpkg.com/three@0.160.0/examples/jsm/exporters/OBJExporter.js');
+            const { OBJExporter } = await loadExporter('OBJExporter.js');
             const exporter = new OBJExporter();
             fileData = exporter.parse(exportGroup);
             mimeType = 'text/plain';
             ext = 'obj';
           } else if (format === 'ply') {
-            const { PLYExporter } = await import('https://unpkg.com/three@0.160.0/examples/jsm/exporters/PLYExporter.js');
+            const { PLYExporter } = await loadExporter('PLYExporter.js');
             const exporter = new PLYExporter();
-            
+
             fileData = await new Promise((resolve, reject) => {
               try {
                 const res = exporter.parse(
@@ -326,12 +444,18 @@ export const inject3DExporter = (html: string): string => {
             ext = 'ply';
             isBinary = true;
           } else if (format === 'stl') {
-            const { STLExporter } = await import('https://unpkg.com/three@0.160.0/examples/jsm/exporters/STLExporter.js');
+            const { STLExporter } = await loadExporter('STLExporter.js');
             const exporter = new STLExporter();
             fileData = exporter.parse(exportGroup, { binary: true });
             mimeType = 'model/stl';
             ext = 'stl';
             isBinary = true;
+          } else if (format === 'json') {
+            const jsonObject = exportGroup.toJSON();
+            fileData = JSON.stringify(jsonObject, null, 2);
+            mimeType = 'application/json';
+            ext = 'json';
+            isBinary = false;
           } else {
             throw new Error('Unsupported format: ' + format);
           }
@@ -342,9 +466,7 @@ export const inject3DExporter = (html: string): string => {
           if (isBinary && fileData) {
             if (fileData instanceof ArrayBuffer) {
               rawArrayBuffer = fileData;
-            } else if (fileData && fileData.buffer instanceof ArrayBuffer) {
-              rawArrayBuffer = fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength);
-            } else if (fileData instanceof Uint8Array) {
+            } else if (ArrayBuffer.isView(fileData)) {
               rawArrayBuffer = fileData.buffer.slice(fileData.byteOffset, fileData.byteOffset + fileData.byteLength);
             } else if (typeof fileData === 'string') {
               textContent = fileData;
@@ -354,7 +476,7 @@ export const inject3DExporter = (html: string): string => {
             textContent = typeof fileData === 'string' ? fileData : JSON.stringify(fileData, null, 2);
           }
 
-          window.parent.postMessage({
+          const payload = {
             type: 'EXPORT_3D_RESPONSE',
             success: true,
             format: ext,
@@ -363,7 +485,13 @@ export const inject3DExporter = (html: string): string => {
             mimeType: mimeType,
             isBinary: isBinary,
             filename: 'voxel-model-' + Date.now() + '.' + ext
-          }, '*');
+          };
+
+          if (rawArrayBuffer instanceof ArrayBuffer) {
+            window.parent.postMessage(payload, '*', [rawArrayBuffer]);
+          } else {
+            window.parent.postMessage(payload, '*');
+          }
 
         } catch (err) {
           console.error('Failed to export 3D format:', err);
@@ -372,73 +500,51 @@ export const inject3DExporter = (html: string): string => {
             success: false,
             error: err instanceof Error ? err.message : String(err)
           }, '*');
+        } finally {
+          for (const geo of disposableGeometries) {
+            try { geo.dispose(); } catch (_e) {}
+          }
+          for (const mat of disposableMaterials) {
+            try { mat.dispose(); } catch (_e) {}
+          }
         }
       };
 
-      window.addEventListener('message', async (event) => {
-        if (!event.data) return;
+      window.addEventListener('message', (event) => {
+        if (!event.data || typeof event.data !== 'object') return;
+
         if (event.data.type === 'EXPORT_3D_REQUEST') {
-          const format = (event.data.format || 'glb').toLowerCase();
+          const format = String(event.data.format || 'glb').toLowerCase();
           processExport(format);
         } else if (event.data.type === 'CAPTURE_SCREENSHOT_REQUEST') {
           try {
-            // Find renderer
-            let renderer = null;
-            let scene = lastActiveScene || window.__VOXEL_SCENE__ || window.scene;
-            let camera = null;
-            
-            for (const key of Object.getOwnPropertyNames(window)) {
-              try {
-                if (window[key]) {
-                  if (window[key].isWebGLRenderer || (window[key].domElement && window[key].domElement.tagName === 'CANVAS')) {
-                    renderer = window[key];
-                  }
-                  if (window[key].isScene || window[key].type === 'Scene') {
-                    scene = window[key];
-                  }
-                  if (window[key].isCamera || window[key].type === 'PerspectiveCamera' || window[key].type === 'OrthographicCamera') {
-                    camera = window[key];
-                  }
-                }
-              } catch(e) {}
+            const renderer = getActiveRenderer();
+            const scene = getActiveScene();
+            const camera = getActiveCamera();
+
+            if (renderer && scene && camera) {
+              renderer.render(scene, camera);
+              const dataUrl = renderer.domElement.toDataURL('image/png');
+              window.parent.postMessage({
+                type: 'CAPTURE_SCREENSHOT_RESPONSE',
+                success: true,
+                dataUrl: dataUrl
+              }, '*');
+              return;
             }
 
-            if (!renderer && document.querySelector('canvas')) {
-               // We might not have the renderer variable exposed, we can try to grab the canvas directly if preserveDrawingBuffer is true.
-               const canvas = document.querySelector('canvas');
-               if (canvas) {
-                 const dataUrl = canvas.toDataURL('image/png');
-                 window.parent.postMessage({
-                   type: 'CAPTURE_SCREENSHOT_RESPONSE',
-                   success: true,
-                   dataUrl: dataUrl
-                 }, '*');
-                 return;
-               }
+            const canvas = document.querySelector('canvas');
+            if (canvas) {
+              const dataUrl = canvas.toDataURL('image/png');
+              window.parent.postMessage({
+                type: 'CAPTURE_SCREENSHOT_RESPONSE',
+                success: true,
+                dataUrl: dataUrl
+              }, '*');
+              return;
             }
 
-            if (!renderer || !scene || !camera) {
-               const canvas = document.querySelector('canvas');
-               if (canvas) {
-                 const dataUrl = canvas.toDataURL('image/png');
-                 window.parent.postMessage({
-                   type: 'CAPTURE_SCREENSHOT_RESPONSE',
-                   success: true,
-                   dataUrl: dataUrl
-                 }, '*');
-                 return;
-               }
-               throw new Error("Could not find renderer, scene, or camera for screenshot.");
-            }
-            
-            renderer.render(scene, camera);
-            const dataUrl = renderer.domElement.toDataURL('image/png');
-            
-            window.parent.postMessage({
-              type: 'CAPTURE_SCREENSHOT_RESPONSE',
-              success: true,
-              dataUrl: dataUrl
-            }, '*');
+            throw new Error('Could not find canvas or 3D renderer for screenshot.');
           } catch (err) {
             console.error('Screenshot failed:', err);
             window.parent.postMessage({
@@ -452,7 +558,7 @@ export const inject3DExporter = (html: string): string => {
     </script>
   `;
 
-  if (html.toLowerCase().includes('</body>')) {
+  if (/<\/body>/i.test(html)) {
     return html.replace(/<\/body>/i, `${exporterScript}</body>`);
   }
   return html + exporterScript;

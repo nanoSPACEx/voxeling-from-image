@@ -1,0 +1,11 @@
+.loading-dots::after {
+  content: '';
+  animation: loading-dots-frames 2s steps(4, end) infinite;
+}
+
+@keyframes loading-dots-frames {
+  0%, 20% { content: ''; }
+  40% { content: '.'; }
+  60% { content: '..'; }
+  80% { content: '...'; }
+}
